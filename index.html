@@ -1,5 +1,9 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>다낭의 노을</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&display=swap" rel="stylesheet">
 <style>
@@ -66,6 +70,8 @@ button,input{font:inherit}
 [hidden]{display:none!important}
 @media(max-width:600px){#maker .card{grid-template-columns:minmax(0,1fr);padding:18px}#pv{margin:0 auto}#where b{font-size:16px}.btn{padding:0 12px;font-size:14px}.re{width:38px}}
 </style>
+</head>
+<body>
 
 <canvas id="cv" aria-label="다낭 미케 해변의 노을. 바다 건너 손짜 반도와 하얀 관음상이 보이고, 친구들이 모래 위에 앉아 있어요."></canvas>
 
@@ -99,6 +105,11 @@ button,input{font:inherit}
 
 <section id="pTeacher" class="panel glass" hidden>
   <h2>선생님 자리</h2>
+  <div id="tLogin">
+    <p>Firebase에 만든 선생님 계정으로 로그인하면 노을과 말풍선을 관리할 수 있어요.</p>
+    <form class="row" id="fLogin"><input class="field" id="tEmail" type="email" placeholder="이메일" aria-label="선생님 이메일" autocomplete="username"><input class="field" id="tPass" type="password" placeholder="비밀번호" aria-label="비밀번호" autocomplete="current-password"><button class="btn gold">로그인</button></form>
+  </div>
+  <div id="tBody" hidden>
   <h3>노을</h3>
   <p id="sunState"></p>
   <div class="row"><button class="btn gold" id="bStart">지금부터 20분 노을</button><button class="btn" id="bAuto">자동 반복</button></div>
@@ -110,6 +121,8 @@ button,input{font:inherit}
   <div class="chips" id="words" style="margin-top:10px"></div>
   <h3>함께 앉은 사람</h3>
   <ul class="people" id="people"></ul>
+  <div class="row" style="margin-top:14px"><button class="btn" id="bLogout" hidden>로그아웃</button></div>
+  </div>
 </section>
 
 <div id="maker">
@@ -123,8 +136,16 @@ button,input{font:inherit}
 </div>
 
 <script>
+/* ===== 여기만 바꾸세요: Firebase 콘솔 > 프로젝트 설정 > 내 앱 > SDK 구성에서 복사 ===== */
+const firebaseConfig={
+  apiKey:"AIzaSyAWCprN8TKgbf3eZAMQZ9y3zZ1JuK_hquk",
+  authDomain:"danang-sunset.firebaseapp.com",
+  databaseURL:"https://danang-sunset-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId:"danang-sunset",
+  appId:"1:713360951545:web:1930a3dabfa12f78217a28"
+};
+/* ================================================================================ */
 {
-const BASE='';
 const DUR=20*60000, CYCLE=25*60000;
 const $=id=>document.getElementById(id);
 const cv=$('cv'),cx=cv.getContext('2d'),pv=$('pv'),px=pv.getContext('2d');
@@ -239,11 +260,14 @@ function scene(t,p){
 }
 
 /* ---------- 상태 ---------- */
-let S={start:null,quiet:false,words:[]},isTeacher=false,room=null,beach=null,db=null,docUnsub=null,peerUnsub=null;
+let S={start:null,quiet:false,words:[]},isTeacher=false,FB=null,db=null,auth=null,uid=null,people={},banned={},unsubs=[],currentCode='',started=false;
 const me={u:.6+Math.random()*.3,v:.3+Math.random()*.5,x:0,y:0,bi:0,ri:0,moving:false};
 const seen=new Map(),floats=[];
 const progress=()=>{const n=Date.now();return S.start?Math.min(1,Math.max(0,(n-S.start)/DUR)):Math.min(1,(n%CYCLE)/DUR)};
 let entered=false,myBubble=null;
+const base=()=>'beaches/'+(currentCode||'lobby');
+const myRef=()=>FB.ref(db,base()+'/people/'+uid);
+const online=()=>!!(FB&&db&&uid);
 
 function bubble(g,x,y,text){
   g.font='15px "Gowun Dodum",sans-serif';const lines=[];let cur='';
@@ -262,18 +286,17 @@ const reactGlyph={wave:'👋',heart:'💛',wow:'✨'};
 function frame(ms){
   const t=ms/1000,p=progress(),{c,dark}=scene(t,p),now=Date.now();
   const list=[];
-  if(entered){
+  if(entered&&!banned[uid]){
     const [tx,ty]=seatXY(me.u,me.v);if(!me.x){me.x=tx;me.y=ty}
     const dx=tx-me.x,dy=ty-me.y,dist=Math.hypot(dx,dy);me.moving=dist>2;if(me.moving){const sp=Math.min(dist,3.2);me.x+=dx/dist*sp;me.y+=dy/dist*sp}
     list.push({x:me.x,y:me.y-(me.moving?Math.abs(Math.sin(t*10))*3:0),l:look,n:nick,mine:true,b:myBubble});
   }
-  const peers=beach?beach.peers():[];
-  for(const pe of peers){
-    if(pe.sameTab||pe.kind!=='viewer')continue;const pr=pe.presence||{};
+  for(const k in people){
+    if(k===uid)continue;const pr=people[k]||{};
     if(typeof pr.u!=='number'||typeof pr.v!=='number')continue;
     const [x,y]=seatXY(Math.min(1,Math.max(0,pr.u)),Math.min(1,Math.max(0,pr.v)));
-    let st=seen.get(pe.peer);
-    if(!st){st={bi:pr.bi,ri:pr.ri,at:0,x,y};seen.set(pe.peer,st)}
+    let st=seen.get(k);
+    if(!st){st={bi:pr.bi,ri:pr.ri,at:0,x,y};seen.set(k,st)}
     if(pr.bi!==st.bi){st.bi=pr.bi;st.at=now}
     if(pr.ri!==st.ri){st.ri=pr.ri;if(reactGlyph[pr.re])floats.push({x:st.x,y:st.y-60,g:reactGlyph[pr.re],t0:now})}
     st.x+=(x-st.x)*.08;st.y+=(y-st.y)*.08;
@@ -310,17 +333,24 @@ $('fGo').addEventListener('submit',e=>{
   if(check(n)){$('nickErr').textContent='다른 별명으로 해 볼까요?';return}
   nick=n;store.set('nick',nick);store.set('look',look);$('maker').hidden=true;$('nickErr').textContent='';
   if(!entered){entered=true;startAudio();say('모래를 누르면 그 자리로 가서 앉아요.')}
-  pushMe();
+  joinSeat();
 });
 $('bLook').addEventListener('click',()=>{$('maker').hidden=false;renderOpts()});
 
 /* ---------- 이동 · 말하기 ---------- */
-cv.addEventListener('pointerdown',e=>{if(!entered)return;if(e.clientY<shoreY(e.clientX)+10)return;[me.u,me.v]=xyToSeat(e.clientX,e.clientY);pushMe();closePanels()});
-function pushMe(){if(beach)beach.presence({n:nick,l:look,u:me.u,v:me.v}).catch(()=>{})}
+const writeErr=()=>say('친구들에게 전하지 못했어요. 인터넷 연결을 확인해 주세요.',1);
+function joinSeat(){
+  if(!online()||!entered||banned[uid])return;const r=myRef();
+  FB.onDisconnect(r).remove().catch(()=>{});
+  FB.set(r,{n:nick.slice(0,8),l:safeLook(look),u:me.u,v:me.v,bi:me.bi,ri:me.ri,b:'',re:''}).catch(writeErr);
+}
+function pushMe(patch){if(online()&&entered&&!banned[uid])FB.update(myRef(),patch).catch(writeErr)}
+cv.addEventListener('pointerdown',e=>{if(!entered)return;if(e.clientY<shoreY(e.clientX)+10)return;[me.u,me.v]=xyToSeat(e.clientX,e.clientY);pushMe({u:me.u,v:me.v});closePanels()});
 let lastSend=0,strikes=[],coolUntil=0;
 function say(text,warn){const n=$('note');n.textContent=text;n.classList.toggle('warn',!!warn);n.classList.add('on');clearTimeout(say.t);say.t=setTimeout(()=>n.classList.remove('on'),4200)}
 $('chat').addEventListener('submit',e=>{
   e.preventDefault();if(!entered)return;const inp=$('msg'),text=inp.value.trim();if(!text)return;const now=Date.now();
+  if(banned[uid]){say('선생님이 잠시 쉬게 했어요.',1);return}
   if(S.quiet){say('지금은 조용히 노을을 보는 시간이에요.');return}
   if(now<coolUntil){say(`잠깐 쉬었다가 다시 말해요. (${Math.ceil((coolUntil-now)/1000)}초)`,1);return}
   if(now-lastSend<1500){say('천천히, 파도처럼 한 마디씩.');return}
@@ -329,11 +359,11 @@ $('chat').addEventListener('submit',e=>{
     if(strikes.length>=3){coolUntil=now+60000;strikes=[];say('말풍선이 1분 동안 쉬어요. 그동안 손 흔들기는 할 수 있어요.',1)}
     else say(why==='blame'?'친구를 아프게 할 수 있는 말이라 바다에 띄우지 않았어요.':'그 말은 바다에 띄우지 않을게요. 다른 말로 해 볼까요?',1);return}
   lastSend=now;inp.value='';me.bi++;myBubble={text,at:now};
-  if(beach)beach.presence({b:text,bi:me.bi}).catch(()=>{});
+  pushMe({b:text,bi:me.bi});
 });
 document.querySelectorAll('[data-re]').forEach(b=>b.addEventListener('click',()=>{
-  if(!entered)return;const k=b.dataset.re;me.ri++;floats.push({x:me.x,y:me.y-60,g:reactGlyph[k],t0:Date.now()});
-  if(beach)beach.presence({re:k,ri:me.ri}).catch(()=>{});
+  if(!entered||banned[uid])return;const k=b.dataset.re;me.ri++;floats.push({x:me.x,y:me.y-60,g:reactGlyph[k],t0:Date.now()});
+  pushMe({re:k,ri:me.ri});
 }));
 
 /* ---------- 패널 ---------- */
@@ -341,57 +371,80 @@ function closePanels(){$('pInvite').hidden=true;$('pTeacher').hidden=true}
 $('bInvite').addEventListener('click',()=>{const h=$('pInvite').hidden;closePanels();$('pInvite').hidden=!h});
 $('bTeacher').addEventListener('click',()=>{const h=$('pTeacher').hidden;closePanels();$('pTeacher').hidden=!h;renderTeacher()});
 const codeFromHash=()=>{const h=decodeURIComponent(location.hash.slice(1)).toLowerCase();return /^[a-z0-9][a-z0-9-]{0,23}$/.test(h)?h:''};
-const linkFor=code=>(BASE||'(이 페이지 주소)')+(code?'#'+code:'');
+const linkFor=code=>location.origin+location.pathname+(code?'#'+code:'');
 function renderInvite(code){$('linkText').textContent=linkFor(code);$('beachName').textContent=code?code+' 해변':'우리 해변'}
 $('bCopy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(linkFor(currentCode));say('주소를 복사했어요. 친구에게 보내 주세요.')}catch(e){say('복사가 막혀 있어요. 위 주소를 길게 눌러 복사해 주세요.',1)}});
 $('fBeach').addEventListener('submit',e=>{e.preventDefault();const v=$('beachCode').value.trim().toLowerCase();if(!/^[a-z0-9][a-z0-9-]{0,23}$/.test(v)){say('영어 소문자, 숫자, 하이픈만 쓸 수 있어요.',1);return}location.hash=v});
 addEventListener('hashchange',()=>{const c=codeFromHash();if(c!==currentCode)goBeach(c)});
 
+function li(text,btnText,fn){const el=document.createElement('li');el.style.display='flex';el.style.justifyContent='space-between';el.style.alignItems='center';el.style.gap='8px';const s=document.createElement('span');s.textContent=text;el.append(s);if(btnText){const b=document.createElement('button');b.className='btn';b.style.minHeight='36px';b.textContent=btnText;b.onclick=fn;el.append(b)}return el}
 function renderTeacher(){
+  $('tLogin').hidden=isTeacher;$('tBody').hidden=!isTeacher;$('bLogout').hidden=!isTeacher;
+  if(!isTeacher)return;
   const p=progress();$('sunState').textContent=(S.start?'선생님이 시작한 노을':'25분마다 자동으로 반복되는 노을')+` · 지금 ${Math.floor(p*20)}분째`;
   $('bQuiet').setAttribute('aria-pressed',S.quiet);
   const w=$('words');w.innerHTML='';S.words.forEach((x,i)=>{const s=document.createElement('span');s.className='chip';s.textContent=x;const b=document.createElement('button');b.textContent='×';b.setAttribute('aria-label',x+' 빼기');b.onclick=()=>save({words:S.words.filter((_,j)=>j!==i)});s.append(b);w.append(s)});
   if(!S.words.length)w.textContent='아직 더한 낱말이 없어요.';
-  const ul=$('people');ul.innerHTML='';const ps=beach?beach.peers().filter(x=>x.kind==='viewer'):[];
-  if(!ps.length){const li=document.createElement('li');li.textContent=entered?nameOf(nick)+' (나)':'아직 아무도 없어요';ul.append(li)}
-  ps.forEach(x=>{const li=document.createElement('li');li.textContent=(x.sameTab?nameOf(nick):nameOf(x.presence&&x.presence.n))+(x.isMe?' (나)':'')+(x.guest?' · 손님':'');ul.append(li)});
+  const ul=$('people');ul.innerHTML='';const ks=Object.keys(people);
+  if(!ks.length)ul.append(li('아직 아무도 없어요'));
+  ks.forEach(k=>ul.append(k===uid?li(nameOf(nick)+' (나)'):li(nameOf(people[k]&&people[k].n),'쉬게 하기',()=>kick(k))));
+  const bl=Object.keys(banned);
+  bl.forEach(k=>ul.append(li('쉬는 중인 친구','다시 들이기',()=>FB.remove(FB.ref(db,base()+'/banned/'+k)).catch(writeErr))));
 }
-let saving=Promise.resolve();
-function save(patch){Object.assign(S,patch);extraWords=S.words;renderTeacher();if(!db)return;const ref=db.doc('beaches/'+(currentCode||'lobby'));const body={start:S.start,quiet:S.quiet,words:S.words};saving=saving.then(()=>ref.set(body)).catch(()=>say('저장하지 못했어요. 잠시 뒤 다시 해 주세요.',1))}
+function kick(k){FB.set(FB.ref(db,base()+'/banned/'+k),true).then(()=>FB.remove(FB.ref(db,base()+'/people/'+k))).catch(()=>say('선생님 권한이 확인되지 않았어요. 규칙의 이메일을 확인해 주세요.',1))}
+function save(patch){
+  if(!online()||!isTeacher)return;Object.assign(S,patch);extraWords=S.words;renderTeacher();
+  FB.set(FB.ref(db,base()+'/settings'),{start:S.start,quiet:S.quiet,words:S.words}).catch(()=>say('저장하지 못했어요. 규칙의 선생님 이메일을 확인해 주세요.',1));
+}
 $('bStart').addEventListener('click',()=>save({start:Date.now()}));
 $('bAuto').addEventListener('click',()=>save({start:null}));
 $('bQuiet').addEventListener('click',()=>save({quiet:!S.quiet}));
 $('fWord').addEventListener('submit',e=>{e.preventDefault();const v=$('word').value.trim();if(!v||S.words.includes(v))return;$('word').value='';save({words:[...S.words,v].slice(0,100)})});
+$('fLogin').addEventListener('submit',async e=>{
+  e.preventDefault();if(!online()){say('Firebase 연결이 먼저 필요해요.',1);return}
+  try{if(entered)await FB.remove(myRef()).catch(()=>{});await FB.signInWithEmailAndPassword(auth,$('tEmail').value.trim(),$('tPass').value);$('tPass').value=''}
+  catch(err){say('로그인하지 못했어요. 이메일과 비밀번호를 확인해 주세요.',1)}
+});
+$('bLogout').addEventListener('click',async()=>{if(entered)await FB.remove(myRef()).catch(()=>{});FB.signOut(auth)});
 setInterval(()=>{if(!$('pTeacher').hidden)renderTeacher()},5000);
 
 function updateCount(){
-  const n=beach?beach.peers().filter(x=>x.kind==='viewer').length:1;
+  const n=Math.max(1,Object.keys(people).length+(entered&&uid&&!people[uid]?1:0));
   $('count').textContent=n>1?`${n}명이 함께 앉아 있어요`:'혼자 앉아 있어요';
-  $('msg').disabled=S.quiet;$('msg').placeholder=S.quiet?'지금은 조용히 노을을 보는 시간이에요':'조용히 한마디 (모래를 누르면 그 자리로 가요)';
+  $('msg').disabled=S.quiet||!!banned[uid];
+  $('msg').placeholder=banned[uid]?'선생님이 잠시 쉬게 했어요':S.quiet?'지금은 조용히 노을을 보는 시간이에요':'조용히 한마디 (모래를 누르면 그 자리로 가요)';
 }
 
 /* ---------- 해변 연결 ---------- */
-let currentCode=codeFromHash();renderInvite(currentCode);
-async function goBeach(code){
-  currentCode=code;renderInvite(code);seen.clear();
-  if(peerUnsub){peerUnsub();peerUnsub=null}if(docUnsub){docUnsub();docUnsub=null}
-  if(beach&&beach!==room&&beach.leave)beach.leave().catch(()=>{});
-  S={start:null,quiet:false,words:[]};extraWords=[];
-  if(room){try{beach=code?await room.join('b-'+code):room}catch(e){beach=room;say('그 해변에 들어가지 못해 처음 해변에 앉았어요.',1)}
-    peerUnsub=beach.onPeers(()=>{updateCount();if(!$('pTeacher').hidden)renderTeacher()},()=>{});
-    if(entered)pushMe();}
-  if(db){const tm=setTimeout(()=>{},10000);docUnsub=db.doc('beaches/'+(code||'lobby')).onSnapshot(s=>{clearTimeout(tm);const d=s.exists?s.data():{};S={start:typeof d.start==='number'?d.start:null,quiet:!!d.quiet,words:Array.isArray(d.words)?d.words.filter(w=>typeof w==='string').slice(0,100):[]};extraWords=S.words;updateCount();if(!$('pTeacher').hidden)renderTeacher()},()=>clearTimeout(tm))}
+currentCode=codeFromHash();renderInvite(currentCode);
+function goBeach(code){
+  if(online()&&entered)FB.remove(myRef()).catch(()=>{});
+  unsubs.forEach(f=>f());unsubs=[];
+  currentCode=code;renderInvite(code);seen.clear();people={};banned={};S={start:null,quiet:false,words:[]};extraWords=[];
+  if(online()){
+    unsubs.push(FB.onValue(FB.ref(db,base()+'/people'),s=>{const v=s.val();people=v&&typeof v==='object'?v:{};updateCount();if(!$('pTeacher').hidden)renderTeacher()},()=>{}));
+    unsubs.push(FB.onValue(FB.ref(db,base()+'/settings'),s=>{const d=s.val()||{};S={start:typeof d.start==='number'?d.start:null,quiet:!!d.quiet,words:d.words?Object.values(d.words).filter(w=>typeof w==='string').slice(0,100):[]};extraWords=S.words;updateCount();if(!$('pTeacher').hidden)renderTeacher()},()=>{}));
+    unsubs.push(FB.onValue(FB.ref(db,base()+'/banned'),s=>{const was=!!banned[uid];banned=s.val()||{};if(banned[uid]&&!was)say('선생님이 잠시 쉬게 했어요. 노을은 계속 볼 수 있어요.',1);if(!banned[uid]&&was)joinSeat();updateCount();if(!$('pTeacher').hidden)renderTeacher()},()=>{}));
+    joinSeat();
+  }
   updateCount();
 }
+function solo(text){const s=$('solo');s.hidden=false;s.textContent=text}
+$('bTeacher').hidden=!/teacher/.test(location.search);
 (async()=>{
-  const C=window.claude;
-  const [r,d,u]=C&&C.use?await Promise.all([C.use('room'),C.use('db'),C.use('user')]):[null,null,null];
-  room=r;db=d;
-  if(u){try{isTeacher=await u.canEdit()}catch(e){}}
-  $('bTeacher').hidden=!isTeacher;
-  if(!room){const s=$('solo');s.hidden=false;s.textContent='지금은 혼자 보는 중이에요. 함께 앉으려면 공유받은 계정으로 로그인해 들어와야 해요.'}
-  else room.onConnection(()=>{},e=>{const s=$('solo');s.hidden=false;s.textContent='친구들과 연결되지 않았어요. 혼자 노을을 보고 있어요.'});
-  await goBeach(currentCode);
+  if(/YOUR_/.test(firebaseConfig.apiKey)){solo('Firebase 설정 전이라 혼자 보는 중이에요. 설치 안내를 따라 설정을 넣어 주세요.');goBeach(currentCode);return}
+  try{
+    const V='10.12.2',G='https://www.gstatic.com/firebasejs/'+V+'/firebase-';
+    const [A,Au,D]=await Promise.all([import(G+'app.js'),import(G+'auth.js'),import(G+'database.js')]);
+    FB={...Au,...D};const app=A.initializeApp(firebaseConfig);auth=Au.getAuth(app);db=D.getDatabase(app);
+  }catch(e){FB=null;solo('친구들과 연결하지 못했어요. 혼자 노을을 보고 있어요.');goBeach(currentCode);return}
+  FB.onAuthStateChanged(auth,user=>{
+    if(!user){uid=null;FB.signInAnonymously(auth).catch(()=>{solo('익명 로그인이 꺼져 있어요. Firebase에서 익명 로그인을 켜 주세요.');goBeach(currentCode)});return}
+    uid=user.uid;isTeacher=!!user.email&&!user.isAnonymous; /* 실제 권한은 데이터베이스 규칙이 이메일로 확인해요 */
+    if(isTeacher)$('bTeacher').hidden=false;
+    $('solo').hidden=true;renderTeacher();
+    if(!started){started=true;goBeach(currentCode)}else joinSeat();
+  });
 })();
 
 /* ---------- 소리 ---------- */
@@ -414,3 +467,6 @@ function startAudio(){
 $('bSound').addEventListener('click',()=>{if(!audio){startAudio();return}soundOn=!soundOn;audio.master.gain.setTargetAtTime(soundOn?.55:0,audio.ac.currentTime,.2);$('bSound').setAttribute('aria-pressed',soundOn)});
 }
 </script>
+
+</body>
+</html>
